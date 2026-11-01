@@ -1,0 +1,31 @@
+{
+  "name": "haven",
+  "version": "0.1.0",
+  "description": "Private, local-first, encrypted personal workspace: notes, todos, drawings, gallery, documents and a local AI assistant.",
+  "private": true,
+  "type": "module",
+  "main": "desktop/main.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server/server.js --open",
+    "serve": "node server/server.js",
+    "app": "electron .",
+    "build:app": "node desktop/build.mjs",
+    "install-app": "node desktop/build.mjs && rm -rf ~/Applications/Haven.app && mkdir -p ~/Applications && ditto dist/Haven-darwin-$(node -p process.arch)/Haven.app ~/Applications/Haven.app && echo 'Installed to ~/Applications/Haven.app'",
+    "test": "node --test",
+    "lint": "eslint ."
+  },
+  "dependencies": {
+    "dompurify": "^3.4.17",
+    "marked": "^18.1.2"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.0",
+    "@eslint/js": "^10.0.1",
+    "electron": "^45.2.1",
+    "eslint": "^10.14.0",
+    "globals": "^17.14.0"
+  }
+}

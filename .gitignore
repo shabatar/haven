@@ -1,0 +1,14 @@
+node_modules/
+dist/
+vault/
+
+# Never commit personal data, even though backups are encrypted
+*.havenbackup
+Haven export */
+.env
+.env.*
+
+*.log
+.DS_Store
+.idea/
+.vscode/
