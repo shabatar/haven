@@ -2,6 +2,7 @@
   "name": "haven",
   "version": "0.1.0",
   "description": "Private, local-first, encrypted personal workspace: notes, todos, drawings, gallery, documents and a local AI assistant.",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "main": "desktop/main.js",

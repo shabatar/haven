@@ -90,3 +90,7 @@ public/   index.html, styles.css, js/ (plain ES modules, no build step; llm.js t
 desktop/  main.js (Electron shell, tray, shortcut), preload.cjs, build.mjs, assets/
 test/     node:test suites for the vault, backups, server security, link previews and smart-paste logic
 ```
+
+## License
+
+[MIT](LICENSE)
