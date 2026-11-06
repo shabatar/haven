@@ -147,7 +147,8 @@ export function promptDialog(title, { value = '', placeholder = '', label = '' }
       actions: [{ label: 'Cancel', value: null }, { label: 'OK', primary: true, onClick: (close) => close(input.value.trim() || null) }],
       onClose: resolve,
     });
-    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') m.close(input.value.trim() || null); });
+    // The Enter is used up here, or it also lands in the field that gets focus back when the dialog closes.
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); m.close(input.value.trim() || null); } });
   });
 }
 

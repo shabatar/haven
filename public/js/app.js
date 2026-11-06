@@ -161,6 +161,7 @@ function paletteActions() {
     { icon: '🔐', label: 'Create encrypted backup', keywords: ['backup', 'export', 'migrate', 'transfer', 'computer'], run: backupDialog },
     { icon: '📥', label: 'Restore from encrypted backup', keywords: ['import', 'backup', 'migrate', 'transfer'], run: restoreDialog },
     { icon: '⌨️', label: 'Keyboard shortcuts', shortcut: '?', run: showShortcuts },
+    { icon: '◧', label: 'Hide or show sidebar', shortcut: '⌘\\', keywords: ['sidebar', 'panel', 'focus', 'collapse', 'expand', 'menu'], run: toggleSidebar },
     { icon: '🔒', label: 'Lock vault', shortcut: '⌘⇧L', keywords: ['secure', 'logout'], featured: true, run: lock },
   ];
   return actions.filter(Boolean);
@@ -179,7 +180,9 @@ function showShortcuts() {
     ['n', 'New note in the current folder'],
     ['⌘J', 'Toggle the assistant'],
     ['⌘⇧L', 'Lock the vault'],
+    ['⌘\\', 'Hide or show the sidebar (also while typing)'],
     ['⌘B / ⌘I / ⌘K', 'Bold / italic / link (in the editor)'],
+    ['⌘⇧X', 'Strikethrough: in notes, titles, tasks, captions, capture and the assistant'],
     moduleOn('ai') && ['⌘⇧V', 'Smart paste: in a note, sort the clipboard into sections; elsewhere, split it into new items'],
     ['Tab / ⇧Tab', 'Indent / outdent list items'],
     ['⌘ or ⇧ + click', 'Select cards for bulk move, tag or trash'],
@@ -192,14 +195,30 @@ function showShortcuts() {
 
 // ---- shell -------------------------------------------------------------------------------
 
+const SIDEBAR_KEY = 'haven.sidebarCollapsed';
+const narrowScreen = window.matchMedia('(max-width: 860px)');
+
+function setSidebarCollapsed(collapsed) {
+  document.body.classList.toggle('sidebar-collapsed', collapsed);
+  try { localStorage.setItem(SIDEBAR_KEY, collapsed ? '1' : ''); } catch { /* not critical */ }
+}
+
+// On a phone the sidebar is an overlay that opens over the page; on wider screens it hides to give the page the room.
+function toggleSidebar() {
+  if (narrowScreen.matches) document.body.classList.toggle('sidebar-open');
+  else setSidebarCollapsed(!document.body.classList.contains('sidebar-collapsed'));
+}
+
 function renderShell() {
+  try { document.body.classList.toggle('sidebar-collapsed', localStorage.getItem(SIDEBAR_KEY) === '1'); } catch { /* not critical */ }
   sidebar = h('nav', { class: 'sidebar' });
   main = h('main', { class: 'main' });
   const topbar = h('div', { class: 'topbar' },
     h('button', { class: 'icon-btn', 'aria-label': 'Menu', onclick: () => document.body.classList.toggle('sidebar-open') }, '☰'),
     h('span', { class: 'brand-name' }, 'Haven'),
     moduleOn('ai') && h('button', { class: 'icon-btn', onclick: () => toggleAssistant() }, '✨'));
-  app.replaceChildren(h('div', { class: 'shell' }, sidebar, h('div', { class: 'main-col' }, topbar, main), moduleOn('ai') ? assistantPanel() : null));
+  const showSidebar = h('button', { class: 'icon-btn sidebar-show', title: 'Show sidebar (⌘\\)', 'aria-label': 'Show sidebar', onclick: () => setSidebarCollapsed(false) }, '»');
+  app.replaceChildren(h('div', { class: 'shell' }, sidebar, h('div', { class: 'main-col' }, showSidebar, topbar, main), moduleOn('ai') ? assistantPanel() : null));
   started = true;
   renderSidebar();
 }
@@ -228,7 +247,8 @@ function renderSidebar() {
   sidebar.replaceChildren(
     h('div', { class: 'brand' }, h('img', { src: '/icon.svg', alt: '', class: 'brand-logo' }), h('span', { class: 'brand-name' }, 'Haven'),
       h('button', { class: 'icon-btn small', title: 'New…', onclick: (e) => newMenu(e.currentTarget, currentFolderId()) }, '＋'),
-      h('button', { class: 'icon-btn small', title: 'Lock vault (⌘⇧L)', onclick: lock }, '🔒')),
+      h('button', { class: 'icon-btn small', title: 'Lock vault (⌘⇧L)', onclick: lock }, '🔒'),
+      h('button', { class: 'icon-btn small sidebar-hide', title: 'Hide sidebar (⌘\\)', 'aria-label': 'Hide sidebar', onclick: () => setSidebarCollapsed(true) }, '«')),
     search,
     h('div', { class: 'nav-group' }, navLink('#/home', '🏠', 'Home'), ...smart),
     foldersHead,
@@ -378,6 +398,8 @@ document.addEventListener('keydown', (e) => {
   else if (mod && e.key.toLowerCase() === 'k' && typing && !document.activeElement.classList.contains('md-input')) { e.preventDefault(); openPalette({ actions: paletteActions() }); }
   else if (mod && e.key.toLowerCase() === 'j' && moduleOn('ai')) { e.preventDefault(); toggleAssistant(); }
   else if (mod && e.shiftKey && e.key.toLowerCase() === 'l') { e.preventDefault(); lock(); }
+  // Works while typing too, so the sidebar can be hidden without leaving the note. Physical key, for any keyboard layout.
+  else if (mod && !e.shiftKey && !e.altKey && e.code === 'Backslash') { e.preventDefault(); toggleSidebar(); }
   else if (mod && e.shiftKey && e.key.toLowerCase() === 'v' && moduleOn('ai') && !typing && !dialogOpen) { e.preventDefault(); openSmartPaste(); }
   else if (typing || dialogOpen || mod || e.altKey) return;
   else if (e.key === 'n' && moduleOn('notes')) { e.preventDefault(); createItem('note', currentFolderId()); }

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -122,4 +123,24 @@ test('locking ends the session', async () => {
   assert.equal((await post('/api/lock', {})).status, 200);
   assert.equal((await call('GET', '/api/objects')).status, 401);
   assert.equal((await post('/api/unlock', { passphrase: 'test passphrase' })).status, 200);
+});
+
+test('a device key starts a session for the desktop app, and no HTTP route takes one', async () => {
+  const key = crypto.randomBytes(32);
+  await running.addDeviceKey('test passphrase', key);
+  assert.equal(await running.hasDeviceKey(), true);
+  running.lock();
+  assert.equal(running.isUnlocked(), false);
+  await assert.rejects(running.addDeviceKey('test passphrase', key), /locked/i);
+  await assert.rejects(running.unlockWithDeviceKey(crypto.randomBytes(32)));
+  assert.equal(running.isUnlocked(), false);
+
+  // Sending the key as a passphrase must not open the vault.
+  assert.equal((await post('/api/unlock', { passphrase: key.toString('base64'), deviceKey: key.toString('base64') })).status, 401);
+
+  const token = await running.unlockWithDeviceKey(key);
+  cookie = `haven_s=${token}`;
+  assert.equal(JSON.parse((await call('GET', '/api/state')).text).unlocked, true);
+  assert.equal((await call('GET', '/api/objects')).status, 200);
+  await running.removeDeviceKey();
 });

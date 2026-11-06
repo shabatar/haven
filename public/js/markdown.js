@@ -4,6 +4,7 @@ import { marked } from '/vendor/marked.esm.js';
 import DOMPurify from '/vendor/purify.es.mjs';
 import { h, safeHref } from './util.js';
 import { getPreview } from './api.js';
+import { splitBlocks } from './blocks.js';
 
 marked.setOptions({ gfm: true, breaks: true });
 
@@ -15,9 +16,10 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
   if (node.tagName === 'INPUT' && node.getAttribute('type') === 'checkbox') node.setAttribute('disabled', '');
 });
 
+const sanitize = (html) => DOMPurify.sanitize(html, { ADD_ATTR: ['target'], FORBID_TAGS: ['style', 'form'] });
+
 export function renderMarkdown(md, { cards = true, onToggleTask = null } = {}) {
-  const html = DOMPurify.sanitize(marked.parse(md || ''), { ADD_ATTR: ['target'], FORBID_TAGS: ['style', 'form'] });
-  const container = h('div', { class: 'markdown', html });
+  const container = h('div', { class: 'markdown', html: sanitize(marked.parse(md || '')) });
   if (cards) upgradeLinkCards(container);
   if (onToggleTask) {
     container.querySelectorAll('input[type=checkbox]').forEach((box, index) => {
@@ -27,6 +29,25 @@ export function renderMarkdown(md, { cards = true, onToggleTask = null } = {}) {
     });
   }
   return container;
+}
+
+export const markdownTokens = (md) => marked.lexer(md || '');
+
+// One element per top-level block, each tagged with its index, for the editable preview. Null if the source cannot be mapped.
+export function renderMarkdownBlocks(md) {
+  const source = md || '';
+  const tokens = marked.lexer(source);
+  const split = splitBlocks(source, tokens);
+  if (!split) return null;
+  const nodes = split.blocks.map((block, i) => {
+    const el = h('div', { class: 'md-block', dataset: { block: String(i) }, html: sanitize(marked.parser([block.token])) });
+    // A paragraph that is just a link shows as a card. It cannot be typed into, and stands for the paragraph's own text.
+    if (block.token.type === 'paragraph') {
+      upgradeLinkCards(el, (card) => { card.contentEditable = 'false'; card.dataset.md = source.slice(block.start, block.end).trim(); });
+    }
+    return el;
+  });
+  return { split, nodes };
 }
 
 // Flips the n-th Markdown task marker ("- [ ]" / "- [x]") in the source, skipping fenced code blocks.
@@ -44,15 +65,20 @@ export function toggleTaskInSource(md, index, checked) {
 }
 
 // A paragraph that holds nothing but one external link becomes a preview card.
-function upgradeLinkCards(container) {
+function upgradeLinkCards(container, decorate = () => {}) {
   for (const p of container.querySelectorAll('p')) {
     const links = p.querySelectorAll('a');
     if (links.length !== 1 || p.textContent.trim() !== links[0].textContent.trim()) continue;
     const href = links[0].getAttribute('href') ?? '';
     if (!/^https?:\/\//i.test(href)) continue;
     const card = linkCard({ url: href, title: links[0].textContent });
+    decorate(card);
     p.replaceWith(card);
-    getPreview(href).then((preview) => card.replaceWith(linkCard({ ...preview, url: href }))).catch(() => {});
+    getPreview(href).then((preview) => {
+      const full = linkCard({ ...preview, url: href });
+      decorate(full);
+      card.replaceWith(full);
+    }).catch(() => {});
   }
 }
 

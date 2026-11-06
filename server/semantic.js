@@ -156,7 +156,7 @@ export class SemanticIndex {
 export const embId = (itemId) => `emb_${itemId}`;
 
 export function itemText(item) {
-  const parts = [item.title, item.caption, item.place, item.participants, item.preview?.title, item.preview?.description,
+  const parts = [item.title, item.subject, item.caption, item.place, item.participants, item.preview?.title, item.preview?.description,
     item.aiDescription, item.fileName, (item.tags ?? []).map((t) => `#${t}`).join(' '),
     ...(item.tasks ?? []).map((t) => `- ${t.text}`), stripMarkdown(item.body ?? '')];
   return parts.filter(Boolean).join('\n').trim();

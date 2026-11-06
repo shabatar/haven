@@ -8,6 +8,7 @@ import { TYPES, newItem, itemTitle, itemSearchText, allTasks, moduleOn } from '.
 import { getModels, pickModel, chat, runJson, SYSTEM, folderListForAI, reportAiError } from './llm.js';
 import { smartPaste, rearrangeSections } from './smartpaste.js';
 import { parseSections } from './sections.js';
+import { strikeable } from './strike.js';
 
 // ---- context building -------------------------------------------------------------------
 
@@ -19,6 +20,7 @@ export function itemForAI(item, maxChars = 6000) {
   if (item.place) parts.push(`Place: ${item.place}`);
   if (item.url) parts.push(`URL: ${item.url}`);
   if (item.preview?.description) parts.push(`Page description: ${item.preview.description}`);
+  if (item.subject) parts.push(`Subject: ${item.subject}`);
   if (item.caption) parts.push(`Caption: ${item.caption}`);
   if (item.aiDescription) parts.push(`Image description: ${item.aiDescription}`);
   if (item.tags?.length) parts.push(`Tags: ${item.tags.join(', ')}`);
@@ -122,7 +124,7 @@ async function renderPanel() {
     messagesEl.scrollTop = messagesEl.scrollHeight;
   };
 
-  const input = h('textarea', { class: 'chat-input', rows: 3, placeholder: available ? 'Ask your local assistant…  (Enter to send)' : 'AI is offline' , disabled: !available });
+  const input = strikeable(h('textarea', { class: 'chat-input', rows: 3, placeholder: available ? 'Ask your local assistant…  (Enter to send)' : 'AI is offline' , disabled: !available }));
   input.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(input.value); }
   });

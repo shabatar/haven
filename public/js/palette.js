@@ -3,7 +3,9 @@
 import { h, debounce, trackOverlay } from './util.js';
 import { store } from './store.js';
 import { semanticSearch } from './api.js';
-import { TYPES, itemTitle, itemSearchText, moduleOn } from './model.js';
+import { TYPES, itemTitle, rawTitle, itemSearchText, moduleOn } from './model.js';
+import { useTemplate } from './templates.js';
+import { strikeNodes } from './strike.js';
 
 let open = null;
 
@@ -49,9 +51,9 @@ export function openPalette({ actions }) {
   function itemEntry(item, hint) {
     const folder = store.get(item.folderId);
     return {
-      group: hint ?? 'Items', icon: TYPES[item.type]?.icon ?? '📄', label: itemTitle(item),
+      group: hint ?? 'Items', icon: TYPES[item.type]?.icon ?? '📄', label: itemTitle(item), display: strikeNodes(rawTitle(item)),
       hint: folder ? `${folder.icon ?? '📁'} ${folder.name}` : '',
-      run: () => { location.hash = `#/item/${item.id}`; },
+      run: () => { if (item.type === 'template') useTemplate(item); else location.hash = `#/item/${item.id}`; },
     };
   }
 
@@ -100,7 +102,7 @@ export function openPalette({ actions }) {
         class: `palette-row${i === active ? ' active' : ''}`, role: 'option',
         onmousemove: () => { if (active !== i) { active = i; render(); } },
         onclick: () => choose(i),
-      }, h('span', { class: 'palette-icon' }, r.icon), h('span', { class: 'palette-label' }, r.label), r.hint && h('span', { class: 'palette-hint' }, r.hint),
+      }, h('span', { class: 'palette-icon' }, r.icon), h('span', { class: 'palette-label' }, r.display ?? r.label), r.hint && h('span', { class: 'palette-hint' }, r.hint),
       r.shortcut && h('kbd', {}, r.shortcut)));
     });
     list.replaceChildren(...(rows.length ? rows : [h('div', { class: 'palette-empty' }, 'No matches')]));

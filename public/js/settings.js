@@ -6,6 +6,28 @@ import { store } from './store.js';
 import { MODULES, TEMPLATES, ACCENTS, createFoldersFromTemplate } from './model.js';
 import { getModels } from './llm.js';
 
+function enableTouchId(done) {
+  const pass = h('input', { class: 'input', type: 'password', placeholder: 'Vault passphrase', autocomplete: 'current-password' });
+  const error = h('div', { class: 'error-text' });
+  modal({
+    title: 'Turn on Touch ID?',
+    body: h('div', { class: 'stack' },
+      h('p', {}, 'Your passphrase is not stored. Instead, a key that can open this vault is kept in your macOS Keychain on this Mac.'),
+      h('p', { class: 'muted small' }, 'Convenient, but weaker than a passphrase alone: the vault can then also be opened through your Mac account, so someone who knows your macOS password could get in. Keep the passphrase too, because it is still the only way in on another computer. Changing it turns Touch ID off.'),
+      h('div', { class: 'field' }, pass), error),
+    actions: [{ label: 'Cancel' }, { label: 'Turn on', primary: true, onClick: async (close) => {
+      error.textContent = '';
+      const result = await window.havenDesktop.touchIdEnable(pass.value);
+      if (result.ok) {
+        pass.value = '';
+        toast('Touch ID is on');
+        close();
+      } else if (result.error) error.textContent = result.error;
+    } }],
+    onClose: done,
+  });
+}
+
 export function applyAppearance(settings = store.settings) {
   const a = settings?.appearance ?? {};
   const root = document.documentElement;
@@ -177,6 +199,27 @@ export function renderSettings({ lock }) {
   const next = h('input', { class: 'input small', type: 'password', placeholder: 'New passphrase', autocomplete: 'new-password' });
   const next2 = h('input', { class: 'input small', type: 'password', placeholder: 'Repeat new passphrase', autocomplete: 'new-password' });
 
+  // Touch ID (desktop app only)
+  const desktop = window.havenDesktop;
+  const touchIdSlot = h('div');
+  let touchIdEnrolled = false;
+  async function showTouchId() {
+    if (!desktop?.touchIdState) return;
+    const { supported, enrolled, sharedServer } = await desktop.touchIdState();
+    touchIdEnrolled = enrolled;
+    if (!supported && !enrolled && !sharedServer) return touchIdSlot.replaceChildren();
+    touchIdSlot.replaceChildren(row('Unlock with Touch ID', h('input', {
+      type: 'checkbox', checked: enrolled, disabled: !supported && !enrolled,
+      onchange: async (e) => {
+        if (e.target.checked) return enableTouchId(showTouchId);
+        const result = await desktop.touchIdDisable();
+        if (!result.ok) toast(result.error, { error: true });
+        showTouchId();
+      },
+    }), sharedServer ? 'Not available while the browser version (npm start) is running. Stop it and reopen Haven.' : 'Your passphrase always works too'));
+  }
+  showTouchId().catch(() => {});
+
   // Storage
   const storage = h('div', { class: 'muted' }, 'Loading…');
   api('/api/info').then((info) => storage.replaceChildren(
@@ -220,13 +263,16 @@ export function renderSettings({ lock }) {
           try {
             await api('/api/passphrase', { method: 'POST', body: { current: cur.value, next: next.value } });
             cur.value = next.value = next2.value = '';
-            toast('Passphrase changed');
+            const hadTouchId = touchIdEnrolled;
+            await showTouchId();
+            toast(hadTouchId ? 'Passphrase changed. Touch ID was turned off, so turn it on again below if you want it.' : 'Passphrase changed');
           } catch (err) { toast(err.message, { error: true }); }
         } }, 'Change passphrase'))),
         row('Lock now', h('button', { class: 'btn small', onclick: lock }, '🔒 Lock vault'), 'Shortcut: ⌘⇧L')),
       window.havenDesktop && section('Desktop app', null,
         row('Quick capture', h('kbd', {}, '⌃⌥Space'), 'Works from any app; also available from the menu bar icon'),
-        row('Open at login', h('input', { type: 'checkbox', checked: window.havenDesktop.getLoginItem?.() ?? false, onchange: (e) => window.havenDesktop.setLoginItem?.(e.target.checked) }), 'Keeps the menu bar icon ready after you restart your Mac')),
+        row('Open at login', h('input', { type: 'checkbox', checked: window.havenDesktop.getLoginItem?.() ?? false, onchange: (e) => window.havenDesktop.setLoginItem?.(e.target.checked) }), 'Keeps the menu bar icon ready after you restart your Mac'),
+        touchIdSlot),
       section('Storage & backup', null, storage)),
   };
 }

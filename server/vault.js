@@ -16,6 +16,7 @@ const ID_RE = /^[A-Za-z0-9_-]{1,80}$/;
 const BLOB_ID_RE = /^b_[a-f0-9]{32}$/;
 const BLOB_REF_RE = /b_[a-f0-9]{32}/g;
 const ORPHAN_BLOB_GRACE_MS = 24 * 60 * 60 * 1000;
+const DEVICE_KEY_AAD = 'haven-dek-device';
 
 export class WrongPassphraseError extends Error {}
 
@@ -45,7 +46,49 @@ export class Vault {
 
   async unlock(passphrase) {
     const meta = JSON.parse(await fs.readFile(this.metaPath, 'utf8'));
-    const key = await this.#unwrap(meta, passphrase);
+    await this.#open(await this.#unwrap(meta, passphrase));
+  }
+
+  // A second wrapping of the data key, for unlocking without the passphrase (Touch ID in the desktop app).
+  // The device key itself is kept outside the vault folder, so copies of the folder cannot use this.
+  async addDeviceKey(passphrase, deviceKey) {
+    const meta = JSON.parse(await fs.readFile(this.metaPath, 'utf8'));
+    const dek = await this.#unwrap(meta, passphrase);
+    try {
+      meta.deviceKey = { wrappedKey: encrypt(deviceKey, dek, DEVICE_KEY_AAD).toString('base64') };
+      await atomicWrite(this.metaPath, JSON.stringify(meta, null, 2));
+    } finally {
+      dek.fill(0);
+    }
+  }
+
+  async removeDeviceKey() {
+    const meta = JSON.parse(await fs.readFile(this.metaPath, 'utf8'));
+    delete meta.deviceKey;
+    await atomicWrite(this.metaPath, JSON.stringify(meta, null, 2));
+  }
+
+  async hasDeviceKey() {
+    try {
+      return Boolean(JSON.parse(await fs.readFile(this.metaPath, 'utf8')).deviceKey);
+    } catch {
+      return false;
+    }
+  }
+
+  async unlockWithDeviceKey(deviceKey) {
+    const meta = JSON.parse(await fs.readFile(this.metaPath, 'utf8'));
+    if (!meta.deviceKey) throw new WrongPassphraseError('Device unlock is not turned on');
+    let key;
+    try {
+      key = decrypt(deviceKey, Buffer.from(meta.deviceKey.wrappedKey, 'base64'), DEVICE_KEY_AAD);
+    } catch {
+      throw new WrongPassphraseError('Wrong device key');
+    }
+    await this.#open(key);
+  }
+
+  async #open(key) {
     this.key?.fill(0);
     this.key = key;
     await this.#loadAll();
@@ -58,6 +101,7 @@ export class Vault {
     this.objects = new Map();
   }
 
+  // Rewriting the metadata also drops any device key: a new passphrase turns Touch ID off until it is enabled again.
   async changePassphrase(oldPassphrase, newPassphrase) {
     const meta = JSON.parse(await fs.readFile(this.metaPath, 'utf8'));
     const dek = await this.#unwrap(meta, oldPassphrase);

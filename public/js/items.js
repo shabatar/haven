@@ -7,9 +7,13 @@ import { parseTaskInput, describeDue } from './dates.js';
 import { createMarkdownEditor } from './editor.js';
 import { createDrawingEditor, exportImage } from './drawing.js';
 import { renderMarkdown, linkCard } from './markdown.js';
-import { TYPES, AREAS, itemTitle, moduleOn, newItem } from './model.js';
+import { TYPES, AREAS, TEMPLATE_CATEGORIES, itemTitle, rawTitle, moduleOn, newItem } from './model.js';
 import { aiActionsMenu, setAssistantContext } from './ai.js';
 import { smartPaste } from './smartpaste.js';
+import { useTemplate, generateTemplate } from './templates.js';
+import { findPlaceholders } from './placeholders.js';
+import { strikeNodes, strikeable } from './strike.js';
+import { exportMenu } from './exporter.js';
 
 // Smart paste for whichever item page is open (editors are created inside per-type bodies).
 let activeSmartPaste = null;
@@ -41,7 +45,7 @@ export function openLightbox(images, index = 0) {
   const caption = h('div', { class: 'lightbox-caption' });
   const show = () => {
     img.src = blobUrl(images[i].blobId);
-    caption.replaceChildren(images[i].caption || '', images[i].itemId ? h('a', { href: `#/item/${images[i].itemId}`, onclick: () => close() }, ' Open →') : '');
+    caption.replaceChildren(...strikeNodes(images[i].caption), images[i].itemId ? h('a', { href: `#/item/${images[i].itemId}`, onclick: () => close() }, ' Open →') : '');
   };
   const nav = (d) => { i = (i + d + images.length) % images.length; show(); };
   const onKey = (e) => {
@@ -59,12 +63,6 @@ export function openLightbox(images, index = 0) {
   const untrack = trackOverlay(close);
   document.addEventListener('keydown', onKey);
   show();
-}
-
-function download(name, blob) {
-  const a = h('a', { href: URL.createObjectURL(blob), download: name });
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 function tagEditor(item, onChange) {
@@ -109,7 +107,7 @@ export function renderItemPage(item) {
   const offStatus = store.onStatus(setStatus);
   const touch = () => { setStatus('saving'); save(); };
 
-  const title = h('input', { class: 'item-title', value: item.title ?? '', placeholder: itemTitle({ ...item, title: '' }) });
+  const title = strikeable(h('input', { class: 'item-title', value: item.title ?? '', placeholder: itemTitle({ ...item, title: '' }) }));
   title.addEventListener('input', () => { item.title = title.value; touch(); });
 
   const folderSelect = h('select', { class: 'select small', title: 'Folder', onchange: (e) => {
@@ -150,11 +148,12 @@ export function renderItemPage(item) {
   function moreMenu(anchor) {
     popupMenu(anchor, [
       { icon: '⧉', label: 'Duplicate', onClick: () => {
-        const copy = { ...structuredClone(item), id: uid(), title: `${itemTitle(item)} (copy)`, createdAt: Date.now(), pinned: false };
+        const copy = { ...structuredClone(item), id: uid(), title: `${rawTitle(item)} (copy)`, createdAt: Date.now(), pinned: false };
         store.save(copy, { immediate: true });
         location.hash = `#/item/${copy.id}`;
       } },
-      { icon: '⬇️', label: item.type === 'drawing' ? 'Download PNG' : 'Export as Markdown', onClick: () => exportItem(item) },
+      { icon: '📤', label: 'Export or copy…', onClick: () => exportMenu(anchor, [item]) },
+      item.type === 'drawing' && { icon: '⬇️', label: 'Download PNG', onClick: () => downloadDrawing(item) },
       item.blobId && { icon: '📥', label: 'Download original file', onClick: () => { location.href = `${blobUrl(item.blobId)}?download=1`; } },
       '-',
       { icon: '🗑️', label: 'Move to Trash', danger: true, onClick: () => trashItem(item, () => { location.hash = `#/folder/${item.folderId}`; }) },
@@ -164,7 +163,7 @@ export function renderItemPage(item) {
   function rerender() {
     cleanup.forEach((fn) => fn());
     cleanup = [];
-    const built = BODY[item.type](item, { touch, saveLoud, onCleanup: (fn) => cleanup.push(fn) });
+    const built = BODY[item.type](item, { touch, saveLoud, refresh: rerender, onCleanup: (fn) => cleanup.push(fn) });
     editor = built.editor ?? null;
     bodyEl.replaceChildren(built.el);
     title.value = item.title ?? '';
@@ -188,13 +187,13 @@ async function loadRelated(item, el) {
   if (!related.length) return;
   el.replaceChildren(h('h4', { class: 'section-label' }, '✨ Related'),
     h('div', { class: 'related-list' }, related.map((r) => h('a', { class: 'related-item', href: `#/item/${r.id}` },
-      h('span', {}, TYPES[r.type]?.icon), h('span', { class: 'related-title' }, itemTitle(r)),
+      h('span', {}, TYPES[r.type]?.icon), h('span', { class: 'related-title' }, strikeNodes(rawTitle(r))),
       h('span', { class: 'muted small' }, store.get(r.folderId)?.name ?? '')))));
 }
 
 // Task input that understands dates and priority ("Call mum fri !") and previews what it parsed.
 export function taskEntry({ onAdd, placeholder = 'Add a task… try “Call mum fri !” or “Pay rent by 1 dec”' }) {
-  const input = h('input', { class: 'input grow task-entry', placeholder });
+  const input = strikeable(h('input', { class: 'input grow task-entry', placeholder }));
   const hint = h('div', { class: 'parse-hint' });
   const update = () => {
     const p = parseTaskInput(input.value);
@@ -215,21 +214,8 @@ export function taskEntry({ onAdd, placeholder = 'Add a task… try “Call mum 
   return { el: h('div', { class: 'task-entry-wrap' }, input, hint), input };
 }
 
-function exportItem(item) {
-  if (item.type === 'drawing') {
-    const data = exportImage(item.drawing);
-    const a = h('a', { href: data, download: `${itemTitle(item)}.png` });
-    a.click();
-    return;
-  }
-  const lines = [`# ${itemTitle(item)}`, ''];
-  if (item.date) lines.push(`*Date:* ${item.date}`);
-  if (item.participants) lines.push(`*Participants:* ${item.participants}`);
-  if (item.url) lines.push(`*Link:* ${item.url}`);
-  if (item.tags?.length) lines.push(`*Tags:* ${item.tags.map((t) => `#${t}`).join(' ')}`);
-  if (item.tasks?.length) lines.push('', ...item.tasks.map((t) => `- [${t.done ? 'x' : ' '}] ${t.text}${t.due ? ` (due ${t.due})` : ''}`));
-  lines.push('', item.body ?? '');
-  download(`${itemTitle(item).replace(/[/\\?%*:|"<>]/g, '-')}.md`, new Blob([lines.join('\n')], { type: 'text/markdown' }));
+function downloadDrawing(item) {
+  h('a', { href: exportImage(item.drawing), download: `${itemTitle(item)}.png` }).click();
 }
 
 // ---- per-type bodies -------------------------------------------------------------------------
@@ -310,7 +296,7 @@ const BODY = {
     };
 
     const taskRow = (task) => {
-      const text = h('input', { class: 'task-text', value: task.text, oninput: (e) => { task.text = e.target.value; touch(); } });
+      const text = strikeable(h('input', { class: 'task-text', value: task.text, oninput: (e) => { task.text = e.target.value; touch(); } }));
       text.addEventListener('keydown', (e) => { if (e.key === 'Enter') entry.input.focus(); });
       const today = todayISO();
       const row = h('div', { class: `task${task.done ? ' done' : ''}${task.due && task.due < today && !task.done ? ' overdue' : ''}`, draggable: !task.done },
@@ -385,7 +371,7 @@ const BODY = {
 
   photo(item, { touch }) {
     const img = h('img', { class: 'photo-full', src: blobUrl(item.blobId), alt: item.caption ?? '', onclick: () => openLightbox([{ blobId: item.blobId, caption: item.caption }]) });
-    const caption = h('input', { class: 'input grow', value: item.caption ?? '', placeholder: 'Add a caption', oninput: (e) => { item.caption = e.target.value; touch(); } });
+    const caption = strikeable(h('input', { class: 'input grow', value: item.caption ?? '', placeholder: 'Add a caption', oninput: (e) => { item.caption = e.target.value; touch(); } }));
     const date = h('input', { type: 'date', class: 'input small', value: item.date ?? '', oninput: (e) => { item.date = e.target.value; touch(); } });
     const editor = notesEditor(item, touch, { placeholder: 'The story behind this photo…', minHeight: 140 });
     return {
@@ -426,6 +412,30 @@ const BODY = {
     const editor = notesEditor(item, touch, { placeholder: 'What happened? How did it feel?', minHeight: 200 });
     return { el: h('div', { class: 'stack' }, h('div', { class: 'row' }, field('Date', date), field('Place', place), field('Mood', mood)), grid, picker,
       item.aiDescription && h('div', { class: 'ai-note' }, h('b', {}, '✨ '), item.aiDescription), editor.el), editor };
+  },
+
+  template(item, { touch, saveLoud, refresh }) {
+    const subjectField = field('Subject', h('input', { class: 'input small grow', value: item.subject ?? '', placeholder: 'Subject line', oninput: (e) => { item.subject = e.target.value; touch(); } }));
+    const showSubject = () => { subjectField.style.display = item.category === 'email' ? '' : 'none'; };
+    showSubject();
+    const category = h('select', { class: 'select small', onchange: (e) => { item.category = e.target.value; showSubject(); saveLoud(); } },
+      Object.entries(TEMPLATE_CATEGORIES).map(([k, c]) => h('option', { value: k, selected: item.category === k }, `${c.icon} ${c.label}`)));
+    const found = h('div', { class: 'chips' });
+    const showFound = () => {
+      const names = findPlaceholders(item.category === 'email' ? item.subject : '', item.body);
+      found.replaceChildren(...(names.length ? names.map((n) => h('span', { class: 'pill' }, n))
+        : [h('span', { class: 'muted small' }, 'Put anything that changes in double braces, like {{name}}. You fill those in each time you use the template.')]));
+    };
+    showFound();
+    const body = strikeable(h('textarea', { class: 'input template-body', rows: 14, placeholder: 'Hi {{name}},\n\nThanks for reporting {{issue}}…', oninput: (e) => { item.body = e.target.value; touch(); showFound(); } }));
+    body.value = item.body ?? '';
+    subjectField.addEventListener('input', showFound);
+    return { el: h('div', { class: 'stack' },
+      h('div', { class: 'row' }, field('Type', category), subjectField),
+      body, found,
+      h('div', { class: 'row' },
+        h('button', { class: 'btn primary', onclick: () => useTemplate(item) }, 'Use template'),
+        moduleOn('ai') && h('button', { class: 'btn ai-btn', onclick: () => generateTemplate({ item, onApply: refresh }) }, '✨ Write with AI'))) };
   },
 
   document(item, { touch, saveLoud, onCleanup }) {

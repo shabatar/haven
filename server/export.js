@@ -50,9 +50,10 @@ export async function exportVault(vault) {
 
     const front = [
       '---', `type: ${item.type}`, item.createdAt && `created: ${new Date(item.createdAt).toISOString()}`, item.updatedAt && `updated: ${new Date(item.updatedAt).toISOString()}`,
-      item.date && `date: ${item.date}`, item.area && `area: ${item.area}`, item.url && `url: ${item.url}`, item.place && `place: ${item.place}`,
+      item.date && `date: ${item.date}`, item.area && `area: ${item.area}`, item.category && `category: ${item.category}`, item.subject && `subject: ${JSON.stringify(item.subject)}`, item.url && `url: ${item.url}`, item.place && `place: ${item.place}`,
       item.participants && `participants: ${item.participants}`, item.tags?.length && `tags: [${item.tags.join(', ')}]`, '---', '',
     ].filter(Boolean);
+    const fileTitle = String(title).replaceAll('~~', ''); // the markers stay in the Markdown, not the file name
     const lines = [...front, `# ${title}`, ''];
     if (item.preview?.description) lines.push(`> ${item.preview.description}`, '');
     if (item.caption && item.type !== 'photo') lines.push(item.caption, '');
@@ -62,9 +63,9 @@ export async function exportVault(vault) {
     if (item.aiDescription) lines.push(`*AI description:* ${item.aiDescription}`, '');
     lines.push((item.body ?? '').replace(/\/api\/blob\/(b_[a-f0-9]{32})/g, (m, id) => (blobFiles.has(id) ? `<${blobFiles.get(id)}>` : m)));
 
-    await fs.writeFile(unique(path.join(dir, `${safe(title)}.md`)), lines.join('\n'));
+    await fs.writeFile(unique(path.join(dir, `${safe(fileTitle)}.md`)), lines.join('\n'));
     if (item.type === 'drawing' && item.thumb?.startsWith('data:image/jpeg;base64,')) {
-      await fs.writeFile(unique(path.join(dir, `${safe(title)}.jpg`)), Buffer.from(item.thumb.split(',')[1], 'base64'));
+      await fs.writeFile(unique(path.join(dir, `${safe(fileTitle)}.jpg`)), Buffer.from(item.thumb.split(',')[1], 'base64'));
     }
     count++;
   }

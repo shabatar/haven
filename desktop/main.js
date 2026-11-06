@@ -1,17 +1,20 @@
 // Haven desktop app (Electron). Runs the same local server in-process and shows it in native windows,
 // adds a menu bar icon and a global quick-capture shortcut.
 
-import { app, BrowserWindow, Tray, Menu, globalShortcut, session, shell, ipcMain, nativeImage, nativeTheme, screen, dialog } from 'electron';
+import { app, BrowserWindow, Tray, Menu, globalShortcut, session, shell, ipcMain, nativeImage, nativeTheme, screen, dialog, systemPreferences, safeStorage } from 'electron';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../server/server.js';
+import { WrongPassphraseError } from '../server/vault.js';
 
 const DIR = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.HAVEN_PORT || 4747);
 const CAPTURE_SHORTCUT = 'Control+Alt+Space';
 const STATE_FILE = () => path.join(app.getPath('userData'), 'window-state.json');
+const DEVICE_KEY_FILE = () => path.join(app.getPath('userData'), 'touchid.key');
 const ALLOWED_PERMISSIONS = new Set(['clipboard-read', 'clipboard-sanitized-write', 'fullscreen']);
 const QUIT_FLUSH_TIMEOUT_MS = 1500;
 const LOCK_FLUSH_TIMEOUT_MS = 1500;
@@ -235,6 +238,95 @@ ipcMain.on('flushed', (e) => { if (fromUs(e)) app.quit(); });
 ipcMain.on('login-item:get', (e) => { e.returnValue = fromUs(e) ? app.getLoginItemSettings().openAtLogin : false; });
 ipcMain.on('login-item:set', (e, value) => {
   if (fromUs(e)) app.setLoginItemSettings({ openAtLogin: Boolean(value), args: ['--hidden'] });
+});
+
+// ---- PDF export --------------------------------------------------------------------------------
+
+function freeDownloadPath(name, ext) {
+  const dir = process.env.HAVEN_EXPORT_DIR || path.join(os.homedir(), 'Downloads');
+  let candidate = path.join(dir, `${name}${ext}`);
+  for (let n = 2; fs.existsSync(candidate); n++) candidate = path.join(dir, `${name} ${n}${ext}`);
+  return candidate;
+}
+
+// The page has already switched to its print layer. printToPDF applies the print styles.
+ipcMain.handle('pdf:save', async (e, name) => {
+  if (!fromUs(e)) return { ok: false, error: 'Not allowed' };
+  try {
+    const file = freeDownloadPath(path.basename(String(name)).replace(/^\.+/, '') || 'Haven export', '.pdf');
+    const data = await e.sender.printToPDF({ pageSize: 'A4', printBackground: false, generateDocumentOutline: true, margins: { top: 0.8, bottom: 0.8, left: 0.8, right: 0.8 } });
+    fs.writeFileSync(file, data, { mode: 0o600 });
+    return { ok: true, path: file, name: path.basename(file) };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+});
+
+// ---- Touch ID ----------------------------------------------------------------------------------
+// A random device key, encrypted by the macOS Keychain (safeStorage), unwraps a copy of the vault's data key.
+// The passphrase is never stored, and neither key ever reaches a page. Needs the server in this process:
+// when Haven is attached to a server started with `npm start`, it has no way to hand that server a key.
+
+const canUseTouchId = () => Boolean(server) && systemPreferences.canPromptTouchID();
+
+function handle(channel, fn) {
+  ipcMain.handle(channel, (e, ...args) => (fromUs(e) ? fn(...args) : { ok: false, error: 'Not allowed' }));
+}
+
+handle('touchid:state', async () => ({
+  supported: canUseTouchId(),
+  sharedServer: !server,
+  enrolled: Boolean(server) && fs.existsSync(DEVICE_KEY_FILE()) && await server.hasDeviceKey(),
+}));
+
+handle('touchid:enable', async (passphrase) => {
+  if (!canUseTouchId()) return { ok: false, error: 'Touch ID is not available right now.' };
+  if (!safeStorage.isEncryptionAvailable()) return { ok: false, error: 'The macOS Keychain is not available.' };
+  try {
+    await systemPreferences.promptTouchID('turn on Touch ID unlock');
+  } catch {
+    return { ok: false, cancelled: true };
+  }
+  const key = crypto.randomBytes(32);
+  try {
+    fs.writeFileSync(DEVICE_KEY_FILE(), safeStorage.encryptString(key.toString('base64')), { mode: 0o600 });
+    await server.addDeviceKey(String(passphrase ?? ''), key);
+    return { ok: true };
+  } catch (err) {
+    fs.rmSync(DEVICE_KEY_FILE(), { force: true });
+    return { ok: false, error: err instanceof WrongPassphraseError ? 'Wrong passphrase' : `Could not turn on Touch ID: ${err.message}` };
+  } finally {
+    key.fill(0);
+  }
+});
+
+handle('touchid:disable', async () => {
+  if (!server) return { ok: false, error: 'Quit the browser version of Haven first.' };
+  await server.removeDeviceKey();
+  fs.rmSync(DEVICE_KEY_FILE(), { force: true });
+  return { ok: true };
+});
+
+handle('touchid:unlock', async () => {
+  if (!canUseTouchId()) return { ok: false, error: 'Touch ID is not available right now. Use your passphrase.' };
+  try {
+    await systemPreferences.promptTouchID('unlock your vault');
+  } catch {
+    return { ok: false, cancelled: true };
+  }
+  try {
+    const key = Buffer.from(safeStorage.decryptString(fs.readFileSync(DEVICE_KEY_FILE())), 'base64');
+    try {
+      const token = await server.unlockWithDeviceKey(key);
+      await session.defaultSession.cookies.set({ url: base, name: 'haven_s', value: token, path: '/', httpOnly: true, sameSite: 'strict' });
+    } finally {
+      key.fill(0);
+    }
+    return { ok: true };
+  } catch (err) {
+    console.error(`[haven] Touch ID unlock failed: ${err.message}`);
+    return { ok: false, error: 'Touch ID could not open the vault. Use your passphrase, then turn Touch ID on again in Settings.' };
+  }
 });
 
 // ---- lifecycle ---------------------------------------------------------------------------------

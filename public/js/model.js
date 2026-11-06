@@ -2,6 +2,7 @@
 
 import { store } from './store.js';
 import { uid, todayISO } from './util.js';
+import { plainStrike } from './strike.js';
 
 export const TYPES = {
   note: { label: 'Note', icon: '📝', module: 'notes' },
@@ -12,6 +13,14 @@ export const TYPES = {
   photo: { label: 'Photo', icon: '🖼️', module: 'gallery' },
   memory: { label: 'Memory', icon: '💭', module: 'memories' },
   document: { label: 'Document', icon: '📄', module: 'documents' },
+  template: { label: 'Template', icon: '📋', module: 'templates' },
+};
+
+export const TEMPLATE_CATEGORIES = {
+  comment: { label: 'Comment', icon: '💬' },
+  email: { label: 'E-mail', icon: '✉️' },
+  message: { label: 'Message', icon: '🗨️' },
+  other: { label: 'Other', icon: '📄' },
 };
 
 export const MODULES = {
@@ -23,6 +32,7 @@ export const MODULES = {
   gallery: { label: 'Gallery', icon: '🖼️', desc: 'Drop or paste photos, browse them by month', view: 'gallery' },
   memories: { label: 'Memories', icon: '💭', desc: 'Moments with photos, date, place and mood, shown on a timeline', view: 'memories' },
   documents: { label: 'Documents', icon: '📄', desc: 'Store PDFs and other files with previews and notes', view: 'documents' },
+  templates: { label: 'Templates', icon: '📋', desc: 'Reusable comments, e-mails and messages with fill-in {{placeholders}}, drafted by you or the AI', view: 'templates' },
   ai: { label: 'Local AI assistant', icon: '✨', desc: 'Chat, summaries, action items and auto-filing, using Ollama on this computer', view: null },
 };
 
@@ -144,11 +154,13 @@ export function newItem(type, { folderId = 'inbox', ...fields } = {}) {
     photo: { blobId: null, thumb: null, date: todayISO(), caption: '' },
     memory: { date: todayISO(), place: '', mood: '', photos: [] },
     document: { blobId: null, fileName: '', mime: '', size: 0 },
+    template: { category: 'other', subject: '' },
   };
   return { ...base, ...byType[type], ...fields };
 }
 
-export function itemTitle(item) {
+// The title with any ~~strikethrough~~ markers, for places that can show them.
+export function rawTitle(item) {
   if (item.title) return item.title;
   if (item.type === 'link') return item.preview?.title || item.url || 'Untitled link';
   if (item.type === 'document') return item.fileName || 'Untitled document';
@@ -157,8 +169,10 @@ export function itemTitle(item) {
   return firstLine ? firstLine.replace(/^[#>*\-\s[\]x]+/i, '').slice(0, 80) : `Untitled ${TYPES[item.type]?.label.toLowerCase() ?? 'item'}`;
 }
 
+export const itemTitle = (item) => plainStrike(rawTitle(item));
+
 export function itemSearchText(item) {
-  return [item.title, item.body, item.caption, item.place, item.participants, item.url, item.fileName, item.aiDescription,
+  return [item.title, item.subject, item.body, item.caption, item.place, item.participants, item.url, item.fileName, item.aiDescription,
     item.preview?.title, item.preview?.description, ...(item.tags ?? []), ...(item.tasks ?? []).map((t) => t.text)]
     .filter(Boolean).join('\n').toLowerCase();
 }

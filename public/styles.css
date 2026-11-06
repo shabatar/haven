@@ -303,6 +303,11 @@ body.selecting #toast-root { bottom: 88px; }
 
 .markdown { line-height: 1.65; }
 .markdown > :first-child { margin-top: 0; }
+.markdown.live { min-height: 100%; outline: none; cursor: text; }
+.markdown.live > .md-block:first-child > :first-child { margin-top: 0; }
+.markdown.live:empty::before { content: attr(data-placeholder); color: var(--muted); pointer-events: none; }
+.markdown.live a { cursor: text; }
+.markdown.live .link-card { cursor: pointer; }
 .markdown h1 { font-size: 1.6em; margin: 1em 0 .4em; }
 .markdown h2 { font-size: 1.3em; margin: 1em 0 .4em; }
 .markdown h3 { font-size: 1.1em; margin: 1em 0 .3em; }
@@ -471,6 +476,16 @@ body.assistant-open .assistant { width: 400px; }
 .lb-nav.right { right: 20px; }
 .lb-close { top: 18px; right: 18px; width: 40px; height: 40px; font-size: 18px; }
 
+/* ---------- hiding the sidebar ---------- */
+.sidebar { transition: margin-left .18s ease; }
+.sidebar-show { display: none; position: fixed; top: 10px; left: 10px; z-index: 40; background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow); }
+@media (min-width: 861px) {
+  body.sidebar-collapsed .sidebar { margin-left: -264px; visibility: hidden; transition: margin-left .18s ease, visibility 0s .18s; }
+  body.sidebar-collapsed .sidebar-show { display: inline-flex; align-items: center; justify-content: center; }
+}
+@media (max-width: 860px) { .sidebar-hide { display: none; } }
+@media (prefers-reduced-motion: reduce) { .sidebar, body.sidebar-collapsed .sidebar { transition: none; } }
+
 /* ---------- responsive ---------- */
 @media (max-width: 860px) {
   .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 50; transform: translateX(-100%); transition: transform .18s; box-shadow: var(--shadow-lg); }
@@ -581,6 +596,7 @@ body.desktop .brand .icon-btn { -webkit-app-region: no-drag; }
 body.desktop .sidebar { position: relative; }
 body.desktop .main-col::before { content: ''; display: block; height: 14px; -webkit-app-region: drag; flex-shrink: 0; }
 body.desktop .lock-screen, body.desktop .wizard { -webkit-app-region: drag; }
+body.desktop .sidebar-show { top: 8px; left: 84px; -webkit-app-region: no-drag; } /* right of the window buttons */
 body.desktop .lock-form, body.desktop .wizard-card { -webkit-app-region: no-drag; }
 
 @media (max-width: 860px) {
@@ -620,3 +636,28 @@ textarea.input.mono { height: auto; padding: 8px 10px; resize: vertical; font: 1
 .stat { flex: 1 1 90px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--surface-2); text-align: center; }
 .stat-n { font-size: 20px; font-weight: 600; }
 @media (max-width: 600px) { .smart-item { flex-wrap: wrap; } .clamp { max-width: 70vw; } }
+
+/* Templates */
+.template-body, .template-request { width: 100%; height: auto; padding: 10px 12px; font: inherit; line-height: 1.5; resize: vertical; }
+.template-subject { font-weight: 600; }
+.template-subject:empty { display: none; }
+.template-preview { margin: 0; font: inherit; line-height: 1.5; max-height: 40vh; }
+
+/* PDF export: only the print layer reaches the paper, always in light colours */
+#print-root { display: none; }
+@media print {
+  /* The colour scheme paints the page margins too, so a dark theme would print dark borders. */
+  :root { color-scheme: light !important; }
+  html, body { height: auto !important; overflow: visible !important; background: #fff !important; }
+  body.printing > :not(#print-root) { display: none !important; }
+  body.printing #print-root {
+    display: block; color-scheme: light; background: #fff; color: #1f2328; font-size: 12pt; line-height: 1.5;
+    --text: #1f2328; --muted: #6b7079; --border: #d8d8d4; --surface: #fff; --surface-2: #f1f1ee; --bg: #fff;
+    overflow-wrap: anywhere;
+  }
+  #print-root * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  #print-root .print-page + .print-page { break-before: page; }
+  #print-root img { max-width: 100%; height: auto; }
+  #print-root pre, #print-root tr, #print-root img { break-inside: avoid; }
+  #print-root h1, #print-root h2, #print-root h3, #print-root h4 { break-after: avoid; }
+}

@@ -42,6 +42,23 @@ export function renderLockScreen({ exists, onUnlocked }) {
   pass, pass2, error, btn,
   !exists && h('p', { class: 'muted small' }, '⚠️ There is no password reset. If you forget it, your data cannot be recovered. Store it in your password manager.'));
 
+  // Passphrase unlock stays available whatever happens here.
+  const desktop = window.havenDesktop;
+  if (exists && desktop?.touchIdState) {
+    desktop.touchIdState().then(({ supported, enrolled }) => {
+      if (!supported || !enrolled) return;
+      const touch = h('button', { class: 'btn wide', type: 'button', onclick: async () => {
+        error.textContent = '';
+        touch.disabled = true;
+        const result = await desktop.touchIdUnlock();
+        touch.disabled = false;
+        if (result.ok) onUnlocked();
+        else if (result.error) error.textContent = result.error;
+      } }, 'Unlock with Touch ID');
+      btn.after(touch);
+    }).catch(() => {});
+  }
+
   setTimeout(() => { if (!form.contains(document.activeElement)) pass.focus(); }, 50);
   return h('div', { class: 'lock-screen' }, form);
 }

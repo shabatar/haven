@@ -3,12 +3,15 @@
 import { h, toast, popupMenu, confirmDialog, promptDialog, modal, relTime, fmtDate, todayISO, isUrl, uid, fmtBytes, refreshView, readClipboard } from './util.js';
 import { store } from './store.js';
 import { blobUrl, getPreview, semanticSearch } from './api.js';
-import { TYPES, AREAS, MODULES, newItem, newFolder, itemTitle, itemThumb, itemSearchText, allTasks, moduleOn } from './model.js';
+import { TYPES, AREAS, MODULES, TEMPLATE_CATEGORIES, newItem, newFolder, itemTitle, rawTitle, itemThumb, itemSearchText, allTasks, moduleOn } from './model.js';
 import { trashItem, importFiles, openLightbox, docIcon, folderOptions, taskEntry } from './items.js';
 import { organiseInbox } from './ai.js';
 import { smartPaste } from './smartpaste.js';
 import { parseTaskInput, describeDue } from './dates.js';
 import { semanticThreshold } from './palette.js';
+import { useTemplate, generateTemplate } from './templates.js';
+import { plainStrike, strikeNodes, strikeable } from './strike.js';
+import { exportMenu } from './exporter.js';
 
 // ---- multi-select ------------------------------------------------------------------------------
 // Click the ✓ on a card (or ⌘/Shift-click) to select; once anything is selected, clicks toggle selection.
@@ -59,6 +62,10 @@ function renderBulkBar() {
       items.forEach((i) => { i.tags = [...new Set([...(i.tags ?? []), t])]; store.save(i); });
       done(`Tagged #${t}`);
     } }, '🏷️ Tag'),
+    h('button', { class: 'btn small', onclick: (e) => {
+      const onPage = cards.map((c) => c.dataset.id);
+      exportMenu(e.currentTarget, [...items].sort((a, b) => onPage.indexOf(a.id) - onPage.indexOf(b.id)));
+    } }, '📤 Export'),
     h('button', { class: 'btn small', onclick: () => { const pin = !items.every((i) => i.pinned); items.forEach((i) => { i.pinned = pin; store.save(i); }); done(pin ? 'Pinned' : 'Unpinned'); } }, '📌 Pin'),
     h('button', { class: 'btn small danger', onclick: () => {
       const now = Date.now();
@@ -147,9 +154,11 @@ export function itemCard(item, { layout = 'grid' } = {}) {
     layout !== 'list' && thumb && h('div', { class: 'card-thumb' }, h('img', { src: thumb, alt: '', loading: 'lazy' })),
     layout !== 'list' && !thumb && item.type === 'document' && h('div', { class: 'card-thumb doc' }, docIcon(item)),
     h('div', { class: 'card-body' },
-      h('div', { class: 'card-title' }, h('span', { class: 'card-icon' }, TYPES[item.type]?.icon), itemTitle(item), item.pinned && h('span', { class: 'pin' }, '📌')),
-      h('div', { class: 'card-sub' }, itemSubtitle(item)),
+      h('div', { class: 'card-title' }, h('span', { class: 'card-icon' }, TYPES[item.type]?.icon), h('span', {}, strikeNodes(rawTitle(item))), item.pinned && h('span', { class: 'pin' }, '📌')),
+      h('div', { class: 'card-sub' }, strikeNodes(itemSubtitle(item))),
       h('div', { class: 'card-foot' },
+        item.type === 'template' && h('button', { class: 'btn small', onclick: (e) => { e.preventDefault(); e.stopPropagation(); useTemplate(item); } }, 'Use'),
+        item.type === 'template' && h('span', { class: 'pill' }, TEMPLATE_CATEGORIES[item.category]?.label),
         item.area && h('span', { class: `pill area-${item.area}` }, AREAS[item.area]?.label),
         ...(item.tags ?? []).slice(0, 3).map((t) => h('span', { class: 'pill tag-pill' }, `#${t}`)),
         h('span', { class: 'muted small push' }, relTime(item.updatedAt)))));
@@ -167,8 +176,10 @@ export function itemCard(item, { layout = 'grid' } = {}) {
 function itemMenu(anchor, item) {
   popupMenu(anchor, [
     { icon: '↗', label: 'Open', onClick: () => { location.hash = `#/item/${item.id}`; } },
+    item.type === 'template' && { icon: '📋', label: 'Use template', onClick: () => useTemplate(item) },
     { icon: '📌', label: item.pinned ? 'Unpin' : 'Pin to Home', onClick: () => { item.pinned = !item.pinned; store.save(item); } },
     { icon: '📁', label: 'Move to…', onClick: () => moveDialog(item) },
+    { icon: '📤', label: 'Export or copy…', onClick: () => exportMenu(anchor, [item]) },
     '-',
     { icon: '🗑️', label: 'Move to Trash', danger: true, onClick: () => trashItem(item) },
   ]);
@@ -238,7 +249,7 @@ function greeting() {
 }
 
 export function renderHome() {
-  const capture = h('textarea', { id: 'capture', class: 'capture-input', rows: 2, placeholder: 'Capture anything… a thought, a link, or “[] call mum fri !” for a task. Enter to save, Shift+Enter for a new line.' });
+  const capture = strikeable(h('textarea', { id: 'capture', class: 'capture-input', rows: 2, placeholder: 'Capture anything… a thought, a link, or “[] call mum fri !” for a task. Enter to save, Shift+Enter for a new line.' }));
   const detected = h('div', { class: 'capture-detected' });
   capture.addEventListener('input', () => detected.replaceChildren(captureHint(capture.value)));
   capture.addEventListener('keydown', (e) => {
@@ -337,11 +348,11 @@ function taskLine(task, list) {
       const set = (done) => { task.done = done; task.doneAt = done ? Date.now() : null; store.save(list); };
       setTimeout(() => {
         set(e.target.checked);
-        if (task.done) toast(`Done: ${task.text}`, { action: 'Undo', onAction: () => set(false) });
+        if (task.done) toast(`Done: ${plainStrike(task.text)}`, { action: 'Undo', onAction: () => set(false) });
       }, 450);
     } }),
-    h('span', { class: 'task-label' }, task.text, task.priority === 'high' && h('span', { class: 'prio prio-high static' }, '⚑')),
-    h('a', { class: 'task-list-link', href: `#/item/${list.id}` }, itemTitle(list)),
+    h('span', { class: 'task-label' }, strikeNodes(task.text), task.priority === 'high' && h('span', { class: 'prio prio-high static' }, '⚑')),
+    h('a', { class: 'task-list-link', href: `#/item/${list.id}` }, strikeNodes(rawTitle(list))),
     task.due && h('span', { class: 'pill due' }, describeDue(task.due)));
 }
 
@@ -430,6 +441,7 @@ export function renderSmart(name) {
   if (name === 'todos') return renderTodos();
   if (name === 'gallery') return renderGallery();
   if (name === 'memories') return renderMemories();
+  if (name === 'templates') return renderTemplates();
   const type = { notes: 'note', meetings: 'meeting', drawings: 'drawing', links: 'link', documents: 'document' }[name];
   if (!type) return renderNotFound();
   const mod = MODULES[TYPES[type].module];
@@ -444,6 +456,23 @@ export function renderSmart(name) {
     h('p', { class: 'muted page-desc' }, `${mod.desc}. Showing all ${items.length} across every folder.`),
     itemsGrid(items, layout) ?? emptyState(mod.icon, type === 'document' ? 'Drop PDFs, docs or any files here.' : `No ${mod.label.toLowerCase()} yet.`));
   return { el, destroy: type === 'document' ? acceptDrops(el, 'inbox') : undefined };
+}
+
+let templateFilter = 'all';
+
+function renderTemplates() {
+  const all = store.items().filter((i) => i.type === 'template');
+  const shown = sortItems(all.filter((i) => templateFilter === 'all' || i.category === templateFilter));
+  const chip = (key, label) => h('button', { class: `chip${templateFilter === key ? ' active' : ''}`, onclick: () => { templateFilter = key; refreshView(); } }, label);
+  const el = h('div', { class: 'page' },
+    h('header', { class: 'page-head' }, h('h1', {}, `${MODULES.templates.icon} ${MODULES.templates.label}`),
+      h('div', { class: 'head-actions' },
+        moduleOn('ai') && h('button', { class: 'btn ai-btn', onclick: () => generateTemplate() }, '✨ Generate with AI'),
+        h('button', { class: 'btn primary', onclick: () => createItem('template', 'inbox') }, '+ New template'))),
+    h('p', { class: 'muted page-desc' }, 'Save text you reuse. Press Use to fill in the {{placeholders}} and copy the result, or find a template with ⌘K.'),
+    all.length > 0 && h('div', { class: 'chips' }, chip('all', 'All'), Object.entries(TEMPLATE_CATEGORIES).map(([k, c]) => chip(k, `${c.icon} ${c.label}`))),
+    itemsGrid(shown) ?? emptyState(MODULES.templates.icon, all.length ? 'No templates of this type yet.' : 'No templates yet. Save a comment or e-mail you keep rewriting.'));
+  return { el };
 }
 
 const taskFilter = { area: 'all', showDone: false };
@@ -548,7 +577,7 @@ function renderMemories() {
       list.map((m) => h('a', { class: 'timeline-item card', href: `#/item/${m.id}` },
         h('div', { class: 'timeline-date' }, h('div', { class: 'tl-day' }, m.date ? fmtDate(m.date, { day: 'numeric' }) : '•'), h('div', { class: 'muted small' }, m.date ? fmtDate(m.date, { month: 'short' }) : '')),
         h('div', { class: 'grow' },
-          h('div', { class: 'card-title' }, m.mood && h('span', {}, m.mood), itemTitle(m)),
+          h('div', { class: 'card-title' }, m.mood && h('span', {}, m.mood), h('span', {}, strikeNodes(rawTitle(m)))),
           m.place && h('div', { class: 'muted small' }, `📍 ${m.place}`),
           h('div', { class: 'card-sub' }, (m.body ?? '').slice(0, 200)),
           m.photos?.length > 0 && h('div', { class: 'timeline-photos' }, m.photos.slice(0, 5).map((p) => h('img', { src: p.thumb || blobUrl(p.blobId), alt: '', loading: 'lazy' }))))))))
@@ -612,7 +641,7 @@ export function renderTrash() {
         for (const i of items) await store.remove(i.id);
       } }, 'Empty Trash'))),
     items.length ? h('div', { class: 'card trash-list' }, items.map((i) => h('div', { class: 'file-row' },
-      h('div', {}, h('div', {}, `${TYPES[i.type].icon} ${itemTitle(i)}`), h('div', { class: 'muted small' }, `Deleted ${relTime(i.trashedAt)}`)),
+      h('div', {}, h('div', {}, `${TYPES[i.type].icon} `, strikeNodes(rawTitle(i))), h('div', { class: 'muted small' }, `Deleted ${relTime(i.trashedAt)}`)),
       h('div', { class: 'row' },
         h('button', { class: 'btn small', onclick: () => { delete i.trashedAt; if (!store.get(i.folderId)) i.folderId = 'inbox'; store.save(i, { immediate: true }); toast('Restored'); } }, 'Restore'),
         h('button', { class: 'btn small danger', onclick: async () => {
@@ -632,7 +661,7 @@ export function renderCapture() {
   const desktop = window.havenDesktop;
   let folderId = 'inbox';
   try { folderId = store.get(localStorage.getItem('haven.captureFolder'))?.id ?? 'inbox'; } catch { /* not critical */ }
-  const input = h('textarea', { class: 'qc-input', rows: 3, placeholder: 'Capture a thought, paste a link or image, or “[] call mum fri !”' });
+  const input = strikeable(h('textarea', { class: 'qc-input', rows: 3, placeholder: 'Capture a thought, paste a link or image, or “[] call mum fri !”' }));
   const hint = h('div', { class: 'qc-hint' });
   const folderSelect = h('select', { class: 'select small', title: 'Save to', onchange: (e) => {
     folderId = e.target.value;

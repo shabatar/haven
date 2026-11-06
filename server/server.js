@@ -164,9 +164,14 @@ function parseCookies(header = '') {
   return Object.fromEntries(header.split(';').map((p) => p.trim().split('=')).filter(([k]) => k).map(([k, ...v]) => [k, v.join('=')]));
 }
 
-function startSession(res) {
+function newSession() {
   sessionToken = randomBytes(32).toString('hex');
   lastActivity = Date.now();
+  return sessionToken;
+}
+
+function startSession(res) {
+  newSession();
   res.setHeader('set-cookie', `haven_s=${sessionToken}; HttpOnly; SameSite=Strict; Path=/`);
 }
 
@@ -497,6 +502,20 @@ export function startServer({ port = Number(process.env.HAVEN_PORT || 4747), vau
       vaultDir: VAULT_DIR,
       isUnlocked: () => vault.unlocked,
       lock: () => lockVault('desktop'),
+      // Touch ID, for the desktop app in this process only. Deliberately not HTTP routes: no page ever handles the key.
+      hasDeviceKey: () => vault.hasDeviceKey(),
+      removeDeviceKey: () => vault.removeDeviceKey(),
+      addDeviceKey: async (passphrase, key) => {
+        if (!vault.unlocked) throw new Error('Vault is locked');
+        return vault.addDeviceKey(passphrase, key);
+      },
+      unlockWithDeviceKey: async (key) => {
+        await vault.unlockWithDeviceKey(key);
+        failedUnlocks = 0;
+        const token = newSession();
+        afterUnlock();
+        return token;
+      },
     }));
   });
 }

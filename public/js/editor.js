@@ -2,9 +2,11 @@
 
 import { h, debounce, toast, isUrl, promptDialog, readClipboard } from './util.js';
 import { uploadBlob, getPreview } from './api.js';
-import { renderMarkdown, markdownLink, toggleTaskInSource } from './markdown.js';
+import { markdownLink } from './markdown.js';
 import { htmlToMarkdown } from './htmlToMarkdown.js';
 import { sketchDialog } from './drawing.js';
+import { applyStrike, strikeable } from './strike.js';
+import { livePreview } from './livePreview.js';
 
 const MODE_KEY = 'haven.editorMode';
 
@@ -19,12 +21,28 @@ export function createMarkdownEditor({ value = '', onChange, placeholder = 'Star
   const textarea = h('textarea', { class: 'md-input', placeholder, spellcheck: true, style: { minHeight: `${minHeight}px` } });
   textarea.value = value;
   const preview = h('div', { class: 'md-preview', style: { minHeight: `${minHeight}px` } });
-  const body = h('div', { class: 'md-body' }, textarea, preview);
+  const body = h('div', { class: 'md-body' }, strikeable(textarea), preview);
+
+  // The preview can be edited too. Its edits come back here as Markdown; typing there is never interrupted by a redraw.
+  const live = livePreview(preview, {
+    getValue: () => textarea.value,
+    setValue: (v) => { textarea.value = v; onChange?.(v); autoGrow(); },
+    onAddLink: () => promptDialog('Add link', { placeholder: 'https://…' }),
+    onFiles: (files, offset) => { textarea.setSelectionRange(offset, offset); insertFiles(files); },
+  });
+  let lastFocus = 'source';
+  textarea.addEventListener('focus', () => { lastFocus = 'source'; });
+  preview.addEventListener('focusin', () => { lastFocus = 'preview'; });
+  const inPreview = () => mode !== 'edit' && live.active && (mode === 'preview' || lastFocus === 'preview');
+  // Toolbar actions that add a whole block go into the source right after the block the caret is in.
+  const atPreviewCaret = (fn) => (...args) => {
+    if (inPreview()) { const at = live.sourceOffsetAtCaret(); textarea.setSelectionRange(at, at); }
+    return fn(...args);
+  };
+  const either = (kind, fallback) => () => (inPreview() ? live.format(kind) : fallback());
 
   const refreshPreview = debounce(() => {
-    preview.replaceChildren(textarea.value.trim()
-      ? renderMarkdown(textarea.value, { onToggleTask: (i, checked) => { textarea.value = toggleTaskInSource(textarea.value, i, checked); changed(); } })
-      : h('p', { class: 'muted' }, 'Nothing to preview yet.'));
+    if (!live.editing() || live.outOfDate()) live.render();
   }, 150);
 
   const changed = () => { onChange?.(textarea.value); if (mode !== 'edit') refreshPreview(); autoGrow(); };
@@ -118,7 +136,7 @@ export function createMarkdownEditor({ value = '', onChange, placeholder = 'Star
       return;
     }
     const html = cd?.getData('text/html');
-    if (html && /<(p|h\d|ul|ol|li|table|strong|b|em|a|blockquote|pre)\b/i.test(html)) {
+    if (html && /<(p|h\d|ul|ol|li|table|strong|b|em|s|del|strike|a|blockquote|pre)\b|line-through/i.test(html)) {
       e.preventDefault();
       const md = htmlToMarkdown(html);
       const start = textarea.selectionStart;
@@ -206,26 +224,31 @@ export function createMarkdownEditor({ value = '', onChange, placeholder = 'Star
   const fileInput = h('input', { type: 'file', multiple: true, hidden: true, onchange: (e) => { insertFiles([...e.target.files]); e.target.value = ''; } });
   const imageInput = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true, onchange: (e) => { insertFiles([...e.target.files]); e.target.value = ''; } });
 
-  const tb = (label, title, onclick) => h('button', { class: 'tb-btn', title, type: 'button', onclick }, label);
+  // Pressing a button keeps the caret where it was, in the text or in the preview.
+  const tb = (label, title, onclick) => h('button', { class: 'tb-btn', title, type: 'button', onclick, onmousedown: (e) => e.preventDefault() }, label);
   const modeBtns = ['edit', 'split', 'preview'].map((m) => h('button', { class: 'seg-btn', type: 'button', dataset: { mode: m }, onclick: () => setMode(m) },
     { edit: 'Write', split: 'Split', preview: 'Preview' }[m]));
+  modeBtns[2].title = 'Preview: you can type and format here too';
 
   const toolbar = h('div', { class: 'md-toolbar' },
     h('div', { class: 'tb-group' },
-      tb(h('b', {}, 'B'), 'Bold (⌘B)', () => surround('**')),
-      tb(h('i', {}, 'I'), 'Italic (⌘I)', () => surround('*')),
-      tb('H', 'Heading', () => prefixLines((l) => (l.startsWith('#') ? `#${l}` : `## ${l}`))),
-      tb('•', 'Bullet list', () => prefixLines('- ')),
-      tb('☑', 'Checklist', () => prefixLines('- [ ] ')),
-      tb('❝', 'Quote', () => prefixLines('> ')),
-      tb('</>', 'Code', () => (textarea.value.slice(textarea.selectionStart, textarea.selectionEnd).includes('\n') ? surround('```\n', '\n```', 'code') : surround('`', '`', 'code'))),
-      tb('🔗', 'Link (⌘K) — or just paste a URL', addLink),
-      tb('▦', 'Table', () => insertBlock('| Column | Column |\n| --- | --- |\n|  |  |'))),
+      tb(h('b', {}, 'B'), 'Bold (⌘B)', either('bold', () => surround('**'))),
+      tb(h('i', {}, 'I'), 'Italic (⌘I)', either('italic', () => surround('*'))),
+      tb(h('s', {}, 'S'), 'Strikethrough (⌘⇧X): the selection, or the whole line', either('strike', () => applyStrike(textarea))),
+      tb('H', 'Heading', either('heading', () => prefixLines((l) => (l.startsWith('#') ? `#${l}` : `## ${l}`)))),
+      tb('•', 'Bullet list', either('bullet', () => prefixLines('- '))),
+      tb('☑', 'Checklist', either('checklist', () => prefixLines('- [ ] '))),
+      tb('❝', 'Quote', either('quote', () => prefixLines('> '))),
+      tb('</>', 'Code', either('code', () => (textarea.value.slice(textarea.selectionStart, textarea.selectionEnd).includes('\n') ? surround('```\n', '\n```', 'code') : surround('`', '`', 'code')))),
+      tb('🔗', 'Link (⌘K) — or just paste a URL', () => (inPreview() ? live.addLink() : addLink())),
+      tb('▦', 'Table', atPreviewCaret(() => insertBlock('| Column | Column |\n| --- | --- |\n|  |  |')))),
     h('div', { class: 'tb-group' },
-      tb('🖼️', 'Insert image', () => imageInput.click()),
-      tb('📎', 'Attach file', () => fileInput.click()),
+      tb('🖼️', 'Insert image', atPreviewCaret(() => imageInput.click())),
+      tb('📎', 'Attach file', atPreviewCaret(() => fileInput.click())),
       tb('✏️', 'Sketch / handwriting', async () => {
+        const at = inPreview() ? live.sourceOffsetAtCaret() : null;
         const blob = await sketchDialog();
+        if (at !== null) textarea.setSelectionRange(at, at);
         if (blob) insertFiles([new File([blob], 'Sketch.png', { type: 'image/png' })]);
       }),
       onSmartPaste && tb('✨', 'Smart paste (⌘⇧V): let the local AI sort pasted content into sections or tidy it up', smartPasteFromClipboard)),

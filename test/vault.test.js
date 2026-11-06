@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -93,4 +94,49 @@ test('no blob is collected while any object is unreadable', async () => {
   await vault.unlock('correct horse');
   console.error = error;
   assert.equal((await vault.getBlob(blob)).data.toString(), 'precious');
+});
+
+test('a device key opens the vault, and only the right one does', async () => {
+  const vault = await newVault('device-key');
+  await vault.put({ id: 'a', kind: 'item', body: 'hello' });
+  const deviceKey = crypto.randomBytes(32);
+  assert.equal(await vault.hasDeviceKey(), false);
+  await assert.rejects(vault.addDeviceKey('wrong passphrase', deviceKey), WrongPassphraseError);
+  assert.equal(await vault.hasDeviceKey(), false);
+  await vault.addDeviceKey('correct horse', deviceKey);
+  assert.equal(await vault.hasDeviceKey(), true);
+  vault.lock();
+
+  await assert.rejects(vault.unlockWithDeviceKey(crypto.randomBytes(32)), WrongPassphraseError);
+  assert.equal(vault.unlocked, false);
+  await vault.unlockWithDeviceKey(deviceKey);
+  assert.equal(vault.get('a').body, 'hello');
+  vault.lock();
+  await vault.unlock('correct horse'); // the passphrase keeps working
+  assert.equal(vault.get('a').body, 'hello');
+});
+
+test('neither key is written to vault.json in the clear', async () => {
+  const vault = await newVault('device-key-disk');
+  const deviceKey = crypto.randomBytes(32);
+  await vault.addDeviceKey('correct horse', deviceKey);
+  const raw = await fs.readFile(vault.metaPath, 'utf8');
+  assert.equal(raw.includes(deviceKey.toString('base64')), false);
+  assert.equal(raw.includes(vault.key.toString('base64')), false);
+  assert.equal(raw.includes('correct horse'), false);
+});
+
+test('removing the device key or changing the passphrase stops it working', async () => {
+  const vault = await newVault('device-key-off');
+  const deviceKey = crypto.randomBytes(32);
+  await vault.addDeviceKey('correct horse', deviceKey);
+  await vault.removeDeviceKey();
+  assert.equal(await vault.hasDeviceKey(), false);
+  await assert.rejects(vault.unlockWithDeviceKey(deviceKey), WrongPassphraseError);
+
+  await vault.addDeviceKey('correct horse', deviceKey);
+  await vault.changePassphrase('correct horse', 'battery staple');
+  assert.equal(await vault.hasDeviceKey(), false);
+  await assert.rejects(vault.unlockWithDeviceKey(deviceKey), WrongPassphraseError);
+  await vault.unlock('battery staple');
 });
