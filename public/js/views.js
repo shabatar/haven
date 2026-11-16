@@ -1,6 +1,6 @@
 // List-style pages: home dashboard, folders, smart views, search, trash.
 
-import { h, toast, popupMenu, confirmDialog, promptDialog, modal, relTime, fmtDate, todayISO, isUrl, uid, fmtBytes, refreshView, readClipboard } from './util.js';
+import { h, toast, popupMenu, confirmDialog, promptDialog, modal, relTime, fmtDate, todayISO, isUrl, uid, fmtBytes, refreshView, readClipboard, safeHref } from './util.js';
 import { store } from './store.js';
 import { blobUrl, getPreview, semanticSearch } from './api.js';
 import { TYPES, AREAS, MODULES, TEMPLATE_CATEGORIES, newItem, newFolder, itemTitle, rawTitle, itemThumb, itemSearchText, allTasks, moduleOn } from './model.js';
@@ -12,6 +12,8 @@ import { semanticThreshold } from './palette.js';
 import { useTemplate, generateTemplate } from './templates.js';
 import { plainStrike, strikeNodes, strikeable } from './strike.js';
 import { exportMenu } from './exporter.js';
+import { collectLinks } from './linkIndex.js';
+import { prettyUrl } from './prettyUrl.js';
 
 // ---- multi-select ------------------------------------------------------------------------------
 // Click the ✓ on a card (or ⌘/Shift-click) to select; once anything is selected, clicks toggle selection.
@@ -115,6 +117,60 @@ async function createLink(url, folderId, open) {
   return item;
 }
 
+// Links written inside notes, each shown with its page title (fetched once it scrolls into view) and where it was found.
+function foundLinksSection(entries) {
+  const titleFetch = new IntersectionObserver((seen) => {
+    for (const { isIntersecting, target } of seen) {
+      if (!isIntersecting) continue;
+      titleFetch.unobserve(target);
+      getPreview(target.dataset.url).then((p) => {
+        const title = p.title?.replace(/\s+/g, ' ').trim();
+        if (title) { target.querySelector('.found-link-title').textContent = title; target.dataset.search += ` ${title.toLowerCase()}`; }
+        if (p.siteName) target.querySelector('.found-link-host').textContent = p.siteName;
+      }).catch(() => {});
+    }
+  }, { rootMargin: '200px' });
+
+  const rows = entries.map(({ url, text, items }) => {
+    const pretty = prettyUrl(url);
+    const sources = items.slice(0, 2).map((item) => h('a', { class: 'found-link-source', href: `#/item/${item.id}`, title: `Go to “${itemTitle(item)}”` }, `${TYPES[item.type]?.icon ?? ''} ${itemTitle(item)}`));
+    const row = h('div', { class: 'found-link', dataset: { url, search: [url, text, ...items.map(itemTitle)].join(' ').toLowerCase() } },
+      h('a', { class: 'found-link-main', href: safeHref(url), target: '_blank', rel: 'noopener noreferrer', title: url },
+        h('span', { class: 'found-link-title' }, text || pretty?.label || pretty?.site || url),
+        h('span', { class: 'found-link-host' }, pretty ? (pretty.site === pretty.host ? pretty.host : `${pretty.site} · ${pretty.host}`) : linkHost(url))),
+      h('div', { class: 'found-link-from' }, h('span', { class: 'muted' }, 'in'), sources,
+        items.length > 2 && h('span', { class: 'muted' }, `+${items.length - 2} more`)),
+      h('a', { class: 'btn small', href: safeHref(url), target: '_blank', rel: 'noopener noreferrer' }, 'Open ↗'));
+    if (!text) titleFetch.observe(row);
+    return row;
+  });
+
+  const empty = h('p', { class: 'muted', hidden: true }, 'No links match.');
+  const filter = h('input', { class: 'input small found-link-filter', type: 'search', placeholder: 'Filter links…', 'aria-label': 'Filter links' });
+  filter.addEventListener('input', () => {
+    const q = filter.value.trim().toLowerCase();
+    let shown = 0;
+    for (const row of rows) { row.hidden = Boolean(q) && !row.dataset.search.includes(q); if (!row.hidden) shown++; }
+    empty.hidden = shown > 0;
+  });
+  return h('section', { class: 'found-links' },
+    h('div', { class: 'found-links-head' }, h('h2', { class: 'section-title' }, `📝 In your notes (${entries.length})`), entries.length > 8 && filter),
+    h('div', { class: 'found-link-list' }, rows), empty);
+}
+
+// Links saved while offline, or whose page did not answer, get their title once it can be fetched.
+function fillMissingPreviews(links) {
+  for (const item of links) {
+    if (item.preview || !/^https?:\/\//i.test(item.url ?? '')) continue;
+    getPreview(item.url).then((p) => {
+      if (item.preview || !store.get(item.id)) return;
+      item.preview = p;
+      if (!item.title && p.title) item.title = p.title;
+      store.save(item);
+    }).catch(() => {});
+  }
+}
+
 function pickFiles(folderId) {
   const input = h('input', { type: 'file', multiple: true });
   input.onchange = () => importFiles([...input.files], folderId);
@@ -131,12 +187,16 @@ export async function createFolder(parentId = null) {
 
 // ---- cards -----------------------------------------------------------------------------------
 
+function linkHost(url) {
+  try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return url ?? ''; }
+}
+
 function itemSubtitle(item) {
   if (item.type === 'todo') {
     const done = (item.tasks ?? []).filter((t) => t.done).length;
     return `${done}/${item.tasks?.length ?? 0} done`;
   }
-  if (item.type === 'link') return item.preview?.siteName || item.url;
+  if (item.type === 'link') return [item.preview?.siteName || linkHost(item.url), item.preview?.description].filter(Boolean).join(' · ');
   if (item.type === 'document') return `${item.fileName} · ${fmtBytes(item.size)}`;
   if (item.type === 'meeting' || item.type === 'memory') return [fmtDate(item.date), item.place, item.mood].filter(Boolean).join(' · ');
   return (item.body || item.caption || item.preview?.description || '')
@@ -159,6 +219,7 @@ export function itemCard(item, { layout = 'grid' } = {}) {
       h('div', { class: 'card-foot' },
         item.type === 'template' && h('button', { class: 'btn small', onclick: (e) => { e.preventDefault(); e.stopPropagation(); useTemplate(item); } }, 'Use'),
         item.type === 'template' && h('span', { class: 'pill' }, TEMPLATE_CATEGORIES[item.category]?.label),
+        item.type === 'link' && item.url && h('button', { class: 'btn small', title: item.url, onclick: (e) => { e.preventDefault(); e.stopPropagation(); window.open(safeHref(item.url), '_blank', 'noopener'); } }, 'Open ↗'),
         item.area && h('span', { class: `pill area-${item.area}` }, AREAS[item.area]?.label),
         ...(item.tags ?? []).slice(0, 3).map((t) => h('span', { class: 'pill tag-pill' }, `#${t}`)),
         h('span', { class: 'muted small push' }, relTime(item.updatedAt)))));
@@ -447,14 +508,20 @@ export function renderSmart(name) {
   const mod = MODULES[TYPES[type].module];
   const items = sortItems(store.items().filter((i) => i.type === type), type === 'meeting' ? 'date' : 'updated');
   const layout = ['drawing', 'link'].includes(type) ? 'grid' : type === 'document' ? 'list' : 'grid';
+  if (type === 'link') fillMissingPreviews(items);
+  const found = type === 'link' ? collectLinks(store.items()) : [];
   const el = h('div', { class: 'page' },
     h('header', { class: 'page-head' }, h('h1', {}, `${mod.icon} ${mod.label}`),
       h('div', { class: 'head-actions' },
         type === 'document'
           ? h('button', { class: 'btn primary', onclick: () => pickFiles('inbox') }, '⬆️ Upload files')
           : h('button', { class: 'btn primary', onclick: () => createItem(type, 'inbox') }, `+ New ${TYPES[type].label.toLowerCase()}`))),
-    h('p', { class: 'muted page-desc' }, `${mod.desc}. Showing all ${items.length} across every folder.`),
-    itemsGrid(items, layout) ?? emptyState(mod.icon, type === 'document' ? 'Drop PDFs, docs or any files here.' : `No ${mod.label.toLowerCase()} yet.`));
+    h('p', { class: 'muted page-desc' }, type === 'link'
+      ? `Saved links, plus every link written in your notes and other items (${items.length} saved, ${found.length} in notes).`
+      : `${mod.desc}. Showing all ${items.length} across every folder.`),
+    type === 'link' && found.length > 0 && items.length > 0 && h('h2', { class: 'section-title' }, `🔖 Saved links (${items.length})`),
+    itemsGrid(items, layout) ?? (type === 'link' && found.length ? null : emptyState(mod.icon, type === 'document' ? 'Drop PDFs, docs or any files here.' : `No ${mod.label.toLowerCase()} yet.`)),
+    type === 'link' && found.length > 0 && foundLinksSection(found));
   return { el, destroy: type === 'document' ? acceptDrops(el, 'inbox') : undefined };
 }
 

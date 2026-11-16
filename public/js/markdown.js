@@ -5,6 +5,7 @@ import DOMPurify from '/vendor/purify.es.mjs';
 import { h, safeHref } from './util.js';
 import { getPreview } from './api.js';
 import { splitBlocks } from './blocks.js';
+import { prettyUrl } from './prettyUrl.js';
 
 marked.setOptions({ gfm: true, breaks: true });
 
@@ -21,6 +22,7 @@ const sanitize = (html) => DOMPurify.sanitize(html, { ADD_ATTR: ['target'], FORB
 export function renderMarkdown(md, { cards = true, onToggleTask = null } = {}) {
   const container = h('div', { class: 'markdown', html: sanitize(marked.parse(md || '')) });
   if (cards) upgradeLinkCards(container);
+  if (cards) annotateLinks(container);
   if (onToggleTask) {
     container.querySelectorAll('input[type=checkbox]').forEach((box, index) => {
       box.disabled = false;
@@ -45,6 +47,7 @@ export function renderMarkdownBlocks(md) {
     if (block.token.type === 'paragraph') {
       upgradeLinkCards(el, (card) => { card.contentEditable = 'false'; card.dataset.md = source.slice(block.start, block.end).trim(); });
     }
+    annotateLinks(el, { live: true });
     return el;
   });
   return { split, nodes };
@@ -81,6 +84,56 @@ function upgradeLinkCards(container, decorate = () => {}) {
     }).catch(() => {});
   }
 }
+
+// Web links show as a pill with the site's name. A link written as a bare address is shown as the site's name and a few words read from the address,
+// then as the page's own title once it is fetched. Every link shows where it goes on hover.
+// The shown text is display only: the link keeps the address as typed, so the editable preview saves that instead.
+function annotateLinks(container, { live = false } = {}) {
+  for (const a of container.querySelectorAll('a[href]')) {
+    if (a.closest('.link-card')) continue;
+    const href = a.getAttribute('href') ?? '';
+    if (!href.startsWith('#')) a.title = live ? `${href}\n⌘-click to open` : href;
+    if (!/^https?:\/\//i.test(href)) continue;
+    const pretty = prettyUrl(href);
+    if (!pretty) continue;
+    // A link with its own text keeps that text, editable as before, with the site's name shown in front.
+    if (!sameAddress(a.textContent, href)) {
+      if (!a.textContent.trim() || a.querySelector('img')) continue;
+      a.classList.add('pretty-link');
+      const site = prettyParts(pretty.site, '')[0];
+      site.contentEditable = 'false';
+      a.prepend(site);
+      continue;
+    }
+    a.dataset.bare = a.textContent.trim();
+    a.classList.add('pretty-link');
+    // It opens on a plain click, like a link card, and is edited in the source.
+    if (live) { a.contentEditable = 'false'; a.title = href; }
+    a.replaceChildren(...prettyParts(pretty.site, pretty.label));
+    getPreview(href).then((preview) => {
+      const title = cleanTitle(preview.title, pretty.site);
+      if (!title || sameAddress(title, href) || !a.isConnected) return;
+      a.replaceChildren(...prettyParts(preview.siteName || pretty.site, title));
+    }).catch(() => {});
+  }
+}
+
+const prettyParts = (site, label) => [
+  h('span', { class: 'pretty-link-site', dataset: { annotation: '' } }, site),
+  label && h('span', { class: 'pretty-link-label', dataset: { annotation: '' } }, label),
+].filter(Boolean);
+
+// Page titles often end with the site's name ("How to X | Site"); the site is already shown.
+function cleanTitle(title, site) {
+  let t = title?.replace(/\s+/g, ' ').trim() ?? '';
+  const parts = t.split(/\s+[|·•–—-]\s+/);
+  if (parts.length > 1 && parts[parts.length - 1].toLowerCase().includes(site.toLowerCase().split('.')[0])) t = parts.slice(0, -1).join(' · ');
+  if (t.toLowerCase() === site.toLowerCase()) return '';
+  return t.length > 90 ? `${t.slice(0, 89).trimEnd()}…` : t;
+}
+
+const bareAddress = (s) => String(s).trim().replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/+$/, '').toLowerCase();
+const sameAddress = (text, href) => bareAddress(text) === bareAddress(href);
 
 export function linkCard(preview, { compact = false } = {}) {
   const host = safeHost(preview.finalUrl || preview.url);

@@ -9,7 +9,7 @@ import { isStrikeKey } from './strike.js';
 
 const escapeHtml = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-export function livePreview(preview, { getValue, setValue, onAddLink, onFiles }) {
+export function livePreview(preview, { getValue, setValue, onAddLink, onFiles, onRender = () => {} }) {
   let root = null;
   let state = null; // { split, dirty } while the preview maps onto the source
   let synced = ''; // the source as the preview last knew it
@@ -41,6 +41,7 @@ export function livePreview(preview, { getValue, setValue, onAddLink, onFiles })
     preview.replaceChildren(root);
     observer = new MutationObserver(onMutations);
     observer.observe(root, { childList: true, subtree: true, characterData: true });
+    onRender();
   }
 
   function topLevel(node) {
@@ -51,9 +52,9 @@ export function livePreview(preview, { getValue, setValue, onAddLink, onFiles })
   function onMutations(mutations) {
     if (!state) return;
     for (const m of mutations) {
-      // A link card swapping in its fetched details is not an edit.
+      // A link card swapping in its fetched details, or a link's title appearing next to it, is not an edit.
       const swapped = [...m.addedNodes, ...m.removedNodes];
-      if (swapped.length && swapped.every((n) => n.dataset?.md !== undefined)) continue;
+      if (swapped.length && swapped.every((n) => n.dataset?.md !== undefined || n.dataset?.annotation !== undefined)) continue;
       if (m.target === root) m.addedNodes.forEach((n) => state.dirty.add(n));
       else { const top = topLevel(m.target); if (top) state.dirty.add(top); }
     }
@@ -85,6 +86,14 @@ export function livePreview(preview, { getValue, setValue, onAddLink, onFiles })
     const node = topLevel(window.getSelection()?.anchorNode);
     const i = node ? [...root.childNodes].indexOf(node) : -1;
     return i >= 0 && lastEnds[i] !== undefined ? lastEnds[i] : getValue().length;
+  }
+
+  // True for a block whose only content is things that cannot be typed into, such as a link card.
+  function onlyCards(block) {
+    if (block.nodeType !== Node.ELEMENT_NODE || !block.querySelector('[contenteditable=false]')) return false;
+    const rest = block.cloneNode(true);
+    rest.querySelectorAll('[contenteditable=false]').forEach((n) => n.remove());
+    return !rest.textContent.trim() && !rest.querySelector('img, input');
   }
 
   function closest(tag) {
@@ -156,6 +165,23 @@ export function livePreview(preview, { getValue, setValue, onAddLink, onFiles })
         else window.open(href, '_blank', 'noopener');
       }
     });
+    // A block that is only a link card has nowhere to put the caret, so the browser would put it in another block.
+    // Clicking beside the card starts a new paragraph right after it instead.
+    el.addEventListener('mousedown', (e) => {
+      if (e.button !== 0 || e.target.closest('[contenteditable=false]')) return;
+      const top = topLevel(e.target);
+      if (!top || !onlyCards(top)) return;
+      e.preventDefault();
+      let p = top.nextSibling;
+      if (!(p?.nodeName === 'P' && !p.textContent.trim())) { p = h('p', {}, h('br')); top.after(p); }
+      el.focus();
+      const range = document.createRange();
+      range.setStart(p, 0);
+      range.collapse(true);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    });
     el.addEventListener('keydown', (e) => {
       const mod = e.metaKey || e.ctrlKey;
       if (isStrikeKey(e)) { e.preventDefault(); format('strike'); return; }
@@ -175,8 +201,20 @@ export function livePreview(preview, { getValue, setValue, onAddLink, onFiles })
     el.addEventListener('focusout', () => { syncSoon.flush(); sync(); });
   }
 
+  // The rendered element showing a place in the source, and how far down it that place is (0–1), for scrolling in step.
+  function locate(offset) {
+    if (!state || !root) return null;
+    const { blocks } = state.split;
+    let i = blocks.length - 1;
+    while (i > 0 && blocks[i].start > offset) i--;
+    const b = blocks[i];
+    const el = b && root.querySelector(`:scope > [data-block="${i}"]`);
+    if (!el) return null;
+    return { el, fraction: Math.min(1, Math.max(0, (offset - b.start) / Math.max(1, b.end - b.start))) };
+  }
+
   return {
-    render, editing, format, addLink, sourceOffsetAtCaret,
+    render, editing, format, addLink, sourceOffsetAtCaret, locate,
     outOfDate: () => getValue() !== synced,
     get active() { return Boolean(state); },
   };

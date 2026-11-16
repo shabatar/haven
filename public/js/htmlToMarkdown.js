@@ -74,11 +74,19 @@ function list(node, ctx) {
   return `\n${ctx.listDepth ? '' : '\n'}${lines.join('\n')}\n${ctx.listDepth ? '' : '\n'}`;
 }
 
+// A bare address with text typed straight after it gets angle brackets, or the text would become part of the address.
+function bareLink(node, url) {
+  const next = node.nextSibling?.textContent?.[0];
+  return next && !/[\s.,;:!?)\]'"]/.test(next) ? `<${url}>` : url;
+}
+
 function convert(node, ctx) {
   if (node.nodeType === Node.TEXT_NODE) {
     return node.textContent.replace(/\s+/g, ' ').replace(/([\\*_`~<[\]])/g, '\\$1');
   }
   if (node.nodeType !== Node.ELEMENT_NODE) return '';
+  // Display-only additions, such as a link's fetched title, are not part of the note.
+  if (node.dataset?.annotation !== undefined) return '';
   // Things shown in place of Markdown, such as link cards, carry their own source.
   if (node.dataset?.md !== undefined) return `\n\n${node.dataset.md}\n\n`;
   const tag = node.tagName.toLowerCase();
@@ -114,8 +122,12 @@ function convert(node, ctx) {
     case 'blockquote': return `\n\n${convertChildren(node, ctx).trim().split('\n').map((l) => `> ${l}`).join('\n')}\n\n`;
     case 'a': {
       const href = node.getAttribute('href') ?? '';
+      // A bare address shown in a readable form is saved as it was typed.
+      if (node.dataset?.bare) return bareLink(node, node.dataset.bare);
       const text = inline(node, ctx).trim();
       if (!KEEP_HREF.test(href)) return text;
+      // A link shown as its own address stays a bare address, as it was typed.
+      if (/^https?:\/\/[^\s<>]+$/i.test(href) && node.textContent.trim() === href) return bareLink(node, href);
       return text ? `[${text}](${href.replace(/\)/g, '%29').replace(/ /g, '%20')})` : href;
     }
     case 'img': {

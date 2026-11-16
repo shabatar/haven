@@ -29,6 +29,7 @@ export function createMarkdownEditor({ value = '', onChange, placeholder = 'Star
     setValue: (v) => { textarea.value = v; onChange?.(v); autoGrow(); },
     onAddLink: () => promptDialog('Add link', { placeholder: 'https://…' }),
     onFiles: (files, offset) => { textarea.setSelectionRange(offset, offset); insertFiles(files); },
+    onRender: () => alignPreview(),
   });
   let lastFocus = 'source';
   textarea.addEventListener('focus', () => { lastFocus = 'source'; });
@@ -48,10 +49,55 @@ export function createMarkdownEditor({ value = '', onChange, placeholder = 'Star
   const changed = () => { onChange?.(textarea.value); if (mode !== 'edit') refreshPreview(); autoGrow(); };
   textarea.addEventListener('input', changed);
 
+  // The body keeps its height while the text is measured, so the page never shrinks for a moment and jumps up.
   function autoGrow() {
+    body.style.minHeight = `${body.offsetHeight}px`;
     textarea.style.height = 'auto';
     textarea.style.height = `${Math.max(minHeight, textarea.scrollHeight + 4)}px`;
+    body.style.minHeight = '';
   }
+
+  // ---- split view: the preview scrolls on its own, keeping the block being written level with the caret ----
+  let caretTop = null; // the caret's distance from the top of the text box, measured when it moves
+  const MIRRORED = ['boxSizing', 'width', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderRightWidth',
+    'borderBottomWidth', 'borderLeftWidth', 'fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'letterSpacing', 'lineHeight', 'tabSize', 'wordSpacing'];
+  function measureCaret() {
+    const cs = getComputedStyle(textarea);
+    const mirror = h('div', { style: { position: 'absolute', visibility: 'hidden', top: '0', left: '-9999px', whiteSpace: 'pre-wrap', overflowWrap: 'break-word' } });
+    for (const p of MIRRORED) mirror.style[p] = cs[p];
+    const mark = h('span', {}, '​');
+    mirror.append(textarea.value.slice(0, textarea.selectionStart), mark);
+    document.body.append(mirror);
+    caretTop = mark.offsetTop;
+    mirror.remove();
+  }
+  const splitOn = () => root.dataset.mode === 'split';
+  function alignPreview({ remeasure = false } = {}) {
+    if (!splitOn() || lastFocus !== 'source') return;
+    if (remeasure || caretTop === null) measureCaret();
+    const spot = live.locate(textarea.selectionStart);
+    if (!spot) return;
+    const box = preview.getBoundingClientRect();
+    const r = spot.el.getBoundingClientRect();
+    const inPreview = r.top - box.top + preview.scrollTop + spot.fraction * r.height;
+    const caretOnScreen = textarea.getBoundingClientRect().top + caretTop;
+    preview.scrollTop = inPreview - (caretOnScreen - box.top);
+  }
+  let alignQueued = false;
+  const alignSoon = (remeasure) => {
+    if (alignQueued) return;
+    alignQueued = true;
+    requestAnimationFrame(() => { alignQueued = false; alignPreview({ remeasure }); });
+  };
+  for (const ev of ['input', 'click', 'keyup', 'focus']) textarea.addEventListener(ev, () => alignSoon(true));
+  // Scrolling the page moves the caret on screen; the preview follows.
+  let mounted = false;
+  const onScroll = (e) => {
+    if (!root.isConnected) { if (mounted) document.removeEventListener('scroll', onScroll, true); return; }
+    mounted = true;
+    if (e.target !== preview && e.target.contains?.(root)) alignSoon(false);
+  };
+  document.addEventListener('scroll', onScroll, true);
 
   // ---- text manipulation ----
   function replaceSelection(text, { selectInner = null } = {}) {
@@ -256,6 +302,8 @@ export function createMarkdownEditor({ value = '', onChange, placeholder = 'Star
     fileInput, imageInput);
 
   const root = h('div', { class: 'md-editor' }, toolbar, body);
+  // The split preview sticks just under the toolbar, which can wrap onto more lines.
+  new ResizeObserver(() => root.style.setProperty('--md-toolbar-h', `${toolbar.offsetHeight}px`)).observe(toolbar);
 
   // Side-by-side makes no sense on a phone: "split" falls back to writing there.
   const narrow = window.matchMedia('(max-width: 860px)');
