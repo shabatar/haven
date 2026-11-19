@@ -102,6 +102,7 @@ function annotateLinks(container, { live = false } = {}) {
       a.classList.add('pretty-link');
       const site = prettyParts(pretty.site, '')[0];
       site.contentEditable = 'false';
+      site.classList.add('lead');
       a.prepend(site);
       continue;
     }
@@ -119,7 +120,7 @@ function annotateLinks(container, { live = false } = {}) {
 }
 
 const prettyParts = (site, label) => [
-  h('span', { class: 'pretty-link-site', dataset: { annotation: '' } }, site),
+  h('span', { class: label ? 'pretty-link-site lead' : 'pretty-link-site', dataset: { annotation: '' } }, site),
   label && h('span', { class: 'pretty-link-label', dataset: { annotation: '' } }, label),
 ].filter(Boolean);
 
@@ -142,7 +143,7 @@ export function linkCard(preview, { compact = false } = {}) {
     h('div', { class: 'link-card-body' },
       h('div', { class: 'link-card-title' }, preview.title || preview.url),
       preview.description && h('div', { class: 'link-card-desc' }, preview.description),
-      h('div', { class: 'link-card-site' }, `🔗 ${preview.siteName || host}`)));
+      h('div', { class: 'link-card-site' }, preview.siteName || host)));
 }
 
 function safeHost(url) {
